@@ -1,0 +1,27 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function mine(uid) { return request.auth != null && request.auth.uid == uid; }
+    function validId(id) { return id.matches('^[a-zA-Z0-9_-]{1,100}$'); }
+    function validCategory(category, fileId) {
+      return validId(fileId) && ((category == 'profile' && fileId == 'avatar') || category in ['vehicles','invoices']);
+    }
+    function image() {
+      return request.resource.size > 0 && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType in ['image/jpeg','image/png','image/webp'];
+    }
+    function inChat(chatId) {
+      return request.auth != null && request.auth.uid in firestore.get(/databases/(default)/documents/chats/$(chatId)).data.participants;
+    }
+    match /users/{uid}/{category}/{fileId} {
+      allow read,delete: if mine(uid) && validCategory(category, fileId);
+      allow create,update: if mine(uid) && validCategory(category, fileId) && image();
+    }
+    match /chats/{chatId}/{uid}/{fileId} {
+      allow read: if inChat(chatId);
+      allow create,update: if mine(uid) && inChat(chatId) && validId(fileId) && image();
+      allow delete: if mine(uid) && inChat(chatId);
+    }
+    match /{allPaths=**} { allow read,write: if false; }
+  }
+}

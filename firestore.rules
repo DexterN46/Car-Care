@@ -1,0 +1,122 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+    function mine(uid) { return signed() && request.auth.uid == uid; }
+    function ownerRole(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.role == 'owner';
+    }
+    function approvedMechanic(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data.role == 'mechanic';
+    }
+    function validName(n) { return n is string && n.size() >= 2 && n.size() <= 80; }
+    match /users/{uid} {
+      allow read: if mine(uid);
+      allow create: if mine(uid)
+        && request.resource.data.keys().hasOnly(['email','name','role','requestedRole','createdAt'])
+        && request.resource.data.email == request.auth.token.email
+        && validName(request.resource.data.name)
+        && request.resource.data.role == 'owner'
+        && request.resource.data.requestedRole in ['owner','mechanic']
+        && request.resource.data.createdAt == request.time;
+      allow update: if mine(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','photoPath','requestedRole'])
+        && validName(request.resource.data.name)
+        && request.resource.data.requestedRole in ['owner','mechanic']
+        && (!('photoPath' in request.resource.data) || request.resource.data.photoPath == 'users/' + uid + '/profile/avatar');
+      allow delete: if false;
+      match /vehicles/{id} {
+        allow read, write: if mine(uid) && ownerRole(uid);
+      }
+      match /maintenance/{id} {
+        allow read, write: if mine(uid) && ownerRole(uid);
+      }
+      match /fuel_records/{id} {
+        allow read, write: if mine(uid) && ownerRole(uid);
+      }
+      // Expenses are derived from fuel/maintenance, not duplicated as records.
+      match /dashboard/{id} {
+        function validSummary() {
+          return id == 'summary'
+            && request.resource.data.keys().hasOnly(['monthlyExpenses','healthScore','nextService'])
+            && (!('monthlyExpenses' in request.resource.data) ||
+                 (request.resource.data.monthlyExpenses is number && request.resource.data.monthlyExpenses >= 0))
+            && (!('healthScore' in request.resource.data) ||
+                 (request.resource.data.healthScore is number && request.resource.data.healthScore >= 0 && request.resource.data.healthScore <= 100))
+            && (!('nextService' in request.resource.data) ||
+                 (request.resource.data.nextService is string && request.resource.data.nextService.size() <= 240));
+        }
+        allow read: if mine(uid) && ownerRole(uid) && id == 'summary';
+        allow create, update: if mine(uid) && ownerRole(uid) && validSummary();
+        allow delete: if mine(uid) && ownerRole(uid) && id == 'summary';
+      }
+      match /reminders/{id} {
+        function validReminder() {
+          return request.resource.data.keys().hasOnly(['vehicleId','title','body','dueAt','mileageTarget','status','createdAt'])
+            && request.resource.data.vehicleId is string
+            && request.resource.data.title is string && request.resource.data.title.size() > 0 && request.resource.data.title.size() <= 80
+            && request.resource.data.body is string && request.resource.data.body.size() <= 240
+            && request.resource.data.dueAt is timestamp
+            && request.resource.data.status == 'pending'
+            && request.resource.data.createdAt is timestamp
+            && (!('mileageTarget' in request.resource.data) || (request.resource.data.mileageTarget is number && request.resource.data.mileageTarget >= 0));
+        }
+        allow read: if mine(uid) && ownerRole(uid);
+        allow create: if mine(uid) && ownerRole(uid) && validReminder()
+          && request.resource.data.createdAt == request.time;
+        allow update: if mine(uid) && ownerRole(uid) && resource.data.status == 'pending'
+          && !('leaseUntil' in resource.data) && !('attempts' in resource.data) && validReminder()
+          && request.resource.data.createdAt == resource.data.createdAt;
+        allow delete: if mine(uid) && ownerRole(uid) && (!('leaseUntil' in resource.data) || resource.data.leaseUntil <= request.time);
+      }
+      match /devices/{token} {
+        allow read,delete: if mine(uid);
+        allow create,update: if mine(uid) && request.resource.data.keys().hasOnly(['token','updatedAt'])
+          && request.resource.data.token == token && token.size() <= 4096
+          && request.resource.data.updatedAt == request.time;
+      }
+    }
+    match /mechanics/{uid} {
+      // Trusted project administrator publishes approved, non-private directory entries.
+      allow read: if signed();
+      allow write: if false;
+    }
+    match /chats/{chatId} {
+      function member() { return signed() && request.auth.uid in resource.data.participants; }
+      function chatMember() {
+        return signed() && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+      }
+      allow read: if member();
+      allow create: if signed() && request.resource.data.keys().hasOnly(['participants','ownerId','mechanicId','createdAt'])
+        && request.resource.data.ownerId == request.auth.uid
+        && ownerRole(request.auth.uid)
+        && request.resource.data.mechanicId is string
+        && request.resource.data.mechanicId != request.auth.uid
+        && approvedMechanic(request.resource.data.mechanicId)
+        && request.resource.data.participants is list && request.resource.data.participants.size() == 2
+        && request.auth.uid in request.resource.data.participants
+        && request.resource.data.mechanicId in request.resource.data.participants
+        && request.resource.data.createdAt == request.time;
+      allow update,delete: if false;
+      match /messages/{messageId} {
+        allow read: if chatMember();
+        allow create: if chatMember()
+          && request.resource.data.keys().hasOnly(['senderId','text','imagePath','createdAt'])
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.text is string && request.resource.data.text.size() <= 4000
+          && request.resource.data.imagePath is string
+          && (request.resource.data.imagePath == '' || request.resource.data.imagePath.matches('chats/' + chatId + '/' + request.auth.uid + '/[a-zA-Z0-9_-]+'))
+          && (request.resource.data.text.size() > 0 || request.resource.data.imagePath != '')
+          && request.resource.data.createdAt == request.time;
+        allow update,delete: if false;
+        match /receipts/{uid} {
+          allow read: if chatMember();
+          allow create,update: if chatMember() && mine(uid) && request.resource.data.keys().hasOnly(['readAt']) && request.resource.data.readAt == request.time;
+          allow delete: if false;
+        }
+      }
+    }
+    // Calls are enabled only after M3's SDK and signaling schema are agreed.
+    match /{document=**} { allow read,write: if false; }
+  }
+}
