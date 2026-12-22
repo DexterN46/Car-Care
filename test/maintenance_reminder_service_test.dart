@@ -58,7 +58,7 @@ void main() {
       final data = reminder.toMap();
 
       expect(data['title'], 'Tire Check');
-      expect(data['description'], 'Check tires');
+      expect(data['body'], 'Check tires');
     });
   });
 }
