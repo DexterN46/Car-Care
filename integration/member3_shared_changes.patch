@@ -1,0 +1,155 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index 9c84f9f..903c0d0 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -5,6 +5,11 @@
+     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+     <uses-permission android:name="android.permission.CAMERA" />
+ 
++    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
++    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
++    <uses-permission android:name="android.permission.RECORD_AUDIO" />
++    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
++
+     <application
+         android:label="car_care"
+         android:name="${applicationName}"
+diff --git a/firestore.rules b/firestore.rules
+index 92805ad..8fa1316 100644
+--- a/firestore.rules
++++ b/firestore.rules
+@@ -98,6 +98,44 @@ service cloud.firestore {
+         && request.resource.data.mechanicId in request.resource.data.participants
+         && request.resource.data.createdAt == request.time;
+       allow update,delete: if false;
++      // Private WebRTC signaling: media itself is never stored in Firestore.
++      match /calls/{callId} {
++        function validDescription(d, kind) {
++          return d is map && d.keys().hasOnly(['type','sdp'])
++            && d.type == kind && d.sdp is string && d.sdp.size() > 0 && d.sdp.size() <= 60000;
++        }
++        allow read: if chatMember();
++        allow create: if chatMember()
++          && request.resource.data.keys().hasOnly(['callerId','video','status','offer','createdAt'])
++          && request.resource.data.callerId == request.auth.uid
++          && request.resource.data.video is bool
++          && request.resource.data.status == 'ringing'
++          && validDescription(request.resource.data.offer, 'offer')
++          && request.resource.data.createdAt == request.time;
++        allow update: if chatMember() && (
++          (resource.data.status in ['ringing','accepted']
++            && request.resource.data.status == 'ended'
++            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
++          ||
++          (resource.data.status == 'ringing' && resource.data.callerId != request.auth.uid
++            && request.time < resource.data.createdAt + duration.value(90, 's')
++            && request.resource.data.status == 'accepted'
++            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','answer'])
++            && validDescription(request.resource.data.answer, 'answer'))
++        );
++        allow delete: if false;
++        match /ice/{iceId} {
++          allow read: if chatMember();
++          allow create: if chatMember()
++            && get(/databases/$(database)/documents/chats/$(chatId)/calls/$(callId)).data.status in ['ringing','accepted']
++            && request.resource.data.keys().hasOnly(['senderId','candidate','sdpMid','sdpMLineIndex'])
++            && request.resource.data.senderId == request.auth.uid
++            && request.resource.data.candidate is string && request.resource.data.candidate.size() <= 4000
++            && (request.resource.data.sdpMid == null || request.resource.data.sdpMid is string)
++            && (request.resource.data.sdpMLineIndex == null || request.resource.data.sdpMLineIndex is int);
++          allow update,delete: if false;
++        }
++      }
+       match /messages/{messageId} {
+         allow read: if chatMember();
+         allow create: if chatMember()
+@@ -116,7 +154,6 @@ service cloud.firestore {
+         }
+       }
+     }
+-    // Calls are enabled only after M3's SDK and signaling schema are agreed.
+     match /{document=**} { allow read,write: if false; }
+   }
+ }
+diff --git a/functions/rules.test.js b/functions/rules.test.js
+index 6160662..354056b 100644
+--- a/functions/rules.test.js
++++ b/functions/rules.test.js
+@@ -99,3 +99,24 @@ test('storage rejects unsupported path and oversized images; permits own deletio
+   await assertSucceeds(uploadBytes(ref(owner,'users/owner-a/vehicles/delete_me'),new Uint8Array([1]),{contentType:'image/jpeg'}));
+   await assertSucceeds(deleteObject(ref(owner,'users/owner-a/vehicles/delete_me')));
+ });
++
++test('call signaling is only for members and only the receiver may answer',async()=>{
++  const owner=env.authenticatedContext('owner-a').firestore();
++  const mechanic=env.authenticatedContext('mechanic-a').firestore();
++  const stranger=env.authenticatedContext('owner-b').firestore();
++  const root=['chats','test-chat','calls','call-a'];
++  const call=doc(owner,...root);
++  const offer={type:'offer',sdp:'fixture-offer'};
++  const answer={type:'answer',sdp:'fixture-answer'};
++  await assertSucceeds(setDoc(call,{callerId:'owner-a',video:true,status:'ringing',offer,createdAt:serverTimestamp()}));
++  await assertFails(getDoc(doc(stranger,...root)));
++  await assertFails(updateDoc(call,{status:'accepted',answer}));
++  await assertSucceeds(updateDoc(doc(mechanic,...root),{status:'accepted',answer}));
++  await assertFails(updateDoc(doc(mechanic,...root),{callerId:'mechanic-a'}));
++  const ice={senderId:'mechanic-a',candidate:'fixture',sdpMid:'0',sdpMLineIndex:0};
++  await assertFails(setDoc(doc(stranger,...root,'ice','i0'),ice));
++  await assertFails(setDoc(doc(owner,...root,'ice','i1'),ice));
++  await assertSucceeds(setDoc(doc(mechanic,...root,'ice','i2'),ice));
++  await assertSucceeds(updateDoc(call,{status:'ended'}));
++  await assertFails(setDoc(doc(mechanic,...root,'ice','i3'),ice));
++});
+diff --git a/lib/core/app_routes.dart b/lib/core/app_routes.dart
+index 4d9f64f..75bfa8c 100644
+--- a/lib/core/app_routes.dart
++++ b/lib/core/app_routes.dart
+@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
+ 
+ import '../providers/auth_provider.dart';
+ import '../screens/scanner/scanner_screen.dart';
++import '../screens/member3/nearby_screen.dart';
++import '../screens/member3/chat_list_screen.dart';
+ 
+ class AppRoutes {
+   static const vehicles = '/vehicles',
+@@ -16,6 +18,9 @@ class AppRoutes {
+ 
+   static final Map<String, WidgetBuilder> modules = {
+     scanner: (_) => const ScannerScreen(),
++    maps: (_) => const NearbyScreen(),
++    mechanics: (_) => const MechanicsScreen(),
++    chats: (_) => const ChatListScreen(),
+   };
+ 
+   static void open(BuildContext context, String route) {
+diff --git a/lib/screens/dashboard/dashboard_screen.dart b/lib/screens/dashboard/dashboard_screen.dart
+index 41b7df5..ff6503d 100644
+--- a/lib/screens/dashboard/dashboard_screen.dart
++++ b/lib/screens/dashboard/dashboard_screen.dart
+@@ -374,7 +374,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
+               'Nearby services',
+               AppRoutes.maps,
+             ),
+-            shortcut(Icons.build_outlined, 'Mechanics', AppRoutes.mechanics),
++            if (!user.isMechanic)
++              shortcut(Icons.build_outlined, 'Mechanics', AppRoutes.mechanics),
+             shortcut(Icons.chat_outlined, 'Chats', AppRoutes.chats),
+           ],
+         ),
+diff --git a/pubspec.yaml b/pubspec.yaml
+index 4269d05..b47ef5d 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -43,6 +43,11 @@ dependencies:
+   firebase_storage: ^14.2.0
+   firebase_messaging: ^17.2.0
+   image_picker: ^1.2.4
++  http: ^1.3.0
++  geolocator: ^14.0.2
++  flutter_map: ^8.1.1
++  latlong2: ^0.9.1
++  flutter_webrtc: ^1.2.0
+   camera: ^0.12.2
+   google_mlkit_text_recognition: ^1.0.3
+ 
