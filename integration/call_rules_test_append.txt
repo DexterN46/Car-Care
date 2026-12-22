@@ -1,0 +1,20 @@
+test('call signaling is only for members and only the receiver may answer',async()=>{
+  const owner=env.authenticatedContext('owner-a').firestore();
+  const mechanic=env.authenticatedContext('mechanic-a').firestore();
+  const stranger=env.authenticatedContext('owner-b').firestore();
+  const root=['chats','test-chat','calls','call-a'];
+  const call=doc(owner,...root);
+  const offer={type:'offer',sdp:'fixture-offer'};
+  const answer={type:'answer',sdp:'fixture-answer'};
+  await assertSucceeds(setDoc(call,{callerId:'owner-a',video:true,status:'ringing',offer,createdAt:serverTimestamp()}));
+  await assertFails(getDoc(doc(stranger,...root)));
+  await assertFails(updateDoc(call,{status:'accepted',answer}));
+  await assertSucceeds(updateDoc(doc(mechanic,...root),{status:'accepted',answer}));
+  await assertFails(updateDoc(doc(mechanic,...root),{callerId:'mechanic-a'}));
+  const ice={senderId:'mechanic-a',candidate:'fixture',sdpMid:'0',sdpMLineIndex:0};
+  await assertFails(setDoc(doc(stranger,...root,'ice','i0'),ice));
+  await assertFails(setDoc(doc(owner,...root,'ice','i1'),ice));
+  await assertSucceeds(setDoc(doc(mechanic,...root,'ice','i2'),ice));
+  await assertSucceeds(updateDoc(call,{status:'ended'}));
+  await assertFails(setDoc(doc(mechanic,...root,'ice','i3'),ice));
+});

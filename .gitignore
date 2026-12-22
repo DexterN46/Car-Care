@@ -27,3 +27,36 @@ doc/api/
 
 .flutter-plugins
 .flutter-plugins-dependencies
+
+# IDE files
+.idea/
+*.iml
+
+# Flutter generated files
+.dart_tool/
+build/
+.flutter-plugins-dependencies
+
+# CarCare generated files and local credentials
+.idea/
+*.iml
+.dart_tool/
+build/
+.flutter-plugins-dependencies
+node_modules/
+.firebase/
+firebase-debug*.log
+firestore-debug*.log
+*.jks
+*.keystore
+key.properties
+.env
+.env.*
+*service-account*.json
+serviceAccountKey.json
+!pubspec.lock
+!functions/package-lock.json
+
+# CarCare Firebase source files
+!functions/*.js
+!web/firebase-messaging-sw.js
