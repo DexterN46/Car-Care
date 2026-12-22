@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "702669928523",
+    "project_id": "carcare-dca2b",
+    "storage_bucket": "carcare-dca2b.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:702669928523:android:525899f0bf27de2ae235ce",
+        "android_client_info": {
+          "package_name": "com.carcare.car_care"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBGy_l5NS3RqdCUPSvIIF76Zb4FXw3_p9c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

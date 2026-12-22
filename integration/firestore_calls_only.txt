@@ -1,0 +1,37 @@
+      match /calls/{callId} {
+        function validDescription(d, kind) {
+          return d is map && d.keys().hasOnly(['type','sdp'])
+            && d.type == kind && d.sdp is string && d.sdp.size() > 0 && d.sdp.size() <= 60000;
+        }
+        allow read: if chatMember();
+        allow create: if chatMember()
+          && request.resource.data.keys().hasOnly(['callerId','video','status','offer','createdAt'])
+          && request.resource.data.callerId == request.auth.uid
+          && request.resource.data.video is bool
+          && request.resource.data.status == 'ringing'
+          && validDescription(request.resource.data.offer, 'offer')
+          && request.resource.data.createdAt == request.time;
+        allow update: if chatMember() && (
+          (resource.data.status in ['ringing','accepted']
+            && request.resource.data.status == 'ended'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+          ||
+          (resource.data.status == 'ringing' && resource.data.callerId != request.auth.uid
+            && request.time < resource.data.createdAt + duration.value(90, 's')
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','answer'])
+            && validDescription(request.resource.data.answer, 'answer'))
+        );
+        allow delete: if false;
+        match /ice/{iceId} {
+          allow read: if chatMember();
+          allow create: if chatMember()
+            && get(/databases/$(database)/documents/chats/$(chatId)/calls/$(callId)).data.status in ['ringing','accepted']
+            && request.resource.data.keys().hasOnly(['senderId','candidate','sdpMid','sdpMLineIndex'])
+            && request.resource.data.senderId == request.auth.uid
+            && request.resource.data.candidate is string && request.resource.data.candidate.size() <= 4000
+            && (request.resource.data.sdpMid == null || request.resource.data.sdpMid is string)
+            && (request.resource.data.sdpMLineIndex == null || request.resource.data.sdpMLineIndex is int);
+          allow update,delete: if false;
+        }
+      }

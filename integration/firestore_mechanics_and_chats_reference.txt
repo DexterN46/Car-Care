@@ -1,0 +1,79 @@
+    match /mechanics/{uid} {
+      // Trusted project administrator publishes approved, non-private directory entries.
+      allow read: if signed();
+      allow write: if false;
+    }
+
+    match /chats/{chatId} {
+      function member() { return signed() && request.auth.uid in resource.data.participants; }
+      function chatMember() {
+        return signed() && request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participants;
+      }
+      allow read: if member();
+      allow create: if signed() && request.resource.data.keys().hasOnly(['participants','ownerId','mechanicId','createdAt'])
+        && request.resource.data.ownerId == request.auth.uid
+        && ownerRole(request.auth.uid)
+        && request.resource.data.mechanicId is string
+        && request.resource.data.mechanicId != request.auth.uid
+        && approvedMechanic(request.resource.data.mechanicId)
+        && request.resource.data.participants is list && request.resource.data.participants.size() == 2
+        && request.auth.uid in request.resource.data.participants
+        && request.resource.data.mechanicId in request.resource.data.participants
+        && request.resource.data.createdAt == request.time;
+      allow update,delete: if false;
+      // Private WebRTC signaling: media itself is never stored in Firestore.
+      match /calls/{callId} {
+        function validDescription(d, kind) {
+          return d is map && d.keys().hasOnly(['type','sdp'])
+            && d.type == kind && d.sdp is string && d.sdp.size() > 0 && d.sdp.size() <= 60000;
+        }
+        allow read: if chatMember();
+        allow create: if chatMember()
+          && request.resource.data.keys().hasOnly(['callerId','video','status','offer','createdAt'])
+          && request.resource.data.callerId == request.auth.uid
+          && request.resource.data.video is bool
+          && request.resource.data.status == 'ringing'
+          && validDescription(request.resource.data.offer, 'offer')
+          && request.resource.data.createdAt == request.time;
+        allow update: if chatMember() && (
+          (resource.data.status in ['ringing','accepted']
+            && request.resource.data.status == 'ended'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+          ||
+          (resource.data.status == 'ringing' && resource.data.callerId != request.auth.uid
+            && request.time < resource.data.createdAt + duration.value(90, 's')
+            && request.resource.data.status == 'accepted'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status','answer'])
+            && validDescription(request.resource.data.answer, 'answer'))
+        );
+        allow delete: if false;
+        match /ice/{iceId} {
+          allow read: if chatMember();
+          allow create: if chatMember()
+            && get(/databases/$(database)/documents/chats/$(chatId)/calls/$(callId)).data.status in ['ringing','accepted']
+            && request.resource.data.keys().hasOnly(['senderId','candidate','sdpMid','sdpMLineIndex'])
+            && request.resource.data.senderId == request.auth.uid
+            && request.resource.data.candidate is string && request.resource.data.candidate.size() <= 4000
+            && (request.resource.data.sdpMid == null || request.resource.data.sdpMid is string)
+            && (request.resource.data.sdpMLineIndex == null || request.resource.data.sdpMLineIndex is int);
+          allow update,delete: if false;
+        }
+      }
+      match /messages/{messageId} {
+        allow read: if chatMember();
+        allow create: if chatMember()
+          && request.resource.data.keys().hasOnly(['senderId','text','imagePath','createdAt'])
+          && request.resource.data.senderId == request.auth.uid
+          && request.resource.data.text is string && request.resource.data.text.size() <= 4000
+          && request.resource.data.imagePath is string
+          && (request.resource.data.imagePath == '' || request.resource.data.imagePath.matches('chats/' + chatId + '/' + request.auth.uid + '/[a-zA-Z0-9_-]+'))
+          && (request.resource.data.text.size() > 0 || request.resource.data.imagePath != '')
+          && request.resource.data.createdAt == request.time;
+        allow update,delete: if false;
+        match /receipts/{uid} {
+          allow read: if chatMember();
+          allow create,update: if chatMember() && mine(uid) && request.resource.data.keys().hasOnly(['readAt']) && request.resource.data.readAt == request.time;
+          allow delete: if false;
+        }
+      }
+    }
