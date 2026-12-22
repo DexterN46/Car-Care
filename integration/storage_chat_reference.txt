@@ -1,0 +1,9 @@
+    function inChat(chatId) {
+      return request.auth != null && request.auth.uid in firestore.get(/databases/(default)/documents/chats/$(chatId)).data.participants;
+    }
+
+    match /chats/{chatId}/{uid}/{fileId} {
+      allow read: if inChat(chatId);
+      allow create,update: if mine(uid) && inChat(chatId) && validId(fileId) && image();
+      allow delete: if mine(uid) && inChat(chatId);
+    }

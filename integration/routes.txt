@@ -1,0 +1,7 @@
+// Merge imports; do not replace app_routes.dart.
+import '../screens/member3/nearby_screen.dart';
+import '../screens/member3/chat_list_screen.dart';
+// Keep existing route constants/maps, mechanics, chats and add their builders:
+maps: (_) => const NearbyScreen(),
+mechanics: (_) => const MechanicsScreen(),
+chats: (_) => const ChatListScreen(),
